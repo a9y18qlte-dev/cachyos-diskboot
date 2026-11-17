@@ -1,6 +1,6 @@
 pkgbase = cachyos-diskboot-git
 	pkgdesc = Boot the CachyOS live ISO from an internal disk, without USB (unofficial)
-	pkgver = r1.284cc1e
+	pkgver = r3.b369154
 	pkgrel = 1
 	url = https://github.com/steaks-base/cachyos-diskboot
 	arch = any

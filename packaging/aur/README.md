@@ -68,13 +68,16 @@ scripts/aur-publish.sh
 
 The script:
 
-1. regenerates `.SRCINFO` with `makepkg --printsrcinfo`;
+1. refreshes the VCS version (`makepkg --nobuild`) and regenerates `.SRCINFO`;
 2. checks that the source URL in the PKGBUILD is publicly reachable;
 3. verifies SSH access to the AUR;
 4. clones `ssh://aur@aur.archlinux.org/cachyos-diskboot-git.git` into a
    temporary directory (or initializes it when the package does not exist yet);
 5. commits the updated `PKGBUILD` and `.SRCINFO`;
 6. pushes to `master`.
+
+If the version refresh changed `PKGBUILD` or `.SRCINFO` in the repository, the
+script updates those files too and reminds you to commit them.
 
 The first push creates the package on the AUR. Afterwards the package appears
 at <https://aur.archlinux.org/packages/cachyos-diskboot-git>.

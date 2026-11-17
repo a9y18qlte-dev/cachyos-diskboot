@@ -64,6 +64,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
+sync_local() {
+  local changed=0
+  if ! cmp -s "$workpkg/PKGBUILD" "$PKGDIR/PKGBUILD"; then
+    cp -- "$workpkg/PKGBUILD" "$PKGDIR/PKGBUILD"
+    info "Updated $PKGDIR/PKGBUILD (pkgver $pkgver)"
+    changed=1
+  fi
+  if ! cmp -s "$srcinfo" "$PKGDIR/.SRCINFO"; then
+    cp -- "$srcinfo" "$PKGDIR/.SRCINFO"
+    info "Updated $PKGDIR/.SRCINFO"
+    changed=1
+  fi
+  if ((changed)); then
+    warn "commit the updated packaging files to the project repository"
+  fi
+}
+
 while (($#)); do
   case $1 in
     --dry-run)
@@ -112,12 +129,23 @@ info "Package directory: $PKGDIR"
 info "AUR repository   : $aur_url"
 
 workdir=$(mktemp -d "${TMPDIR:-/tmp}/cachyos-diskboot-aur.XXXXXX")
+workpkg="$workdir/pkg"
+mkdir -p "$workpkg"
+cp -- "$PKGDIR/PKGBUILD" "$workpkg/PKGBUILD"
 srcinfo="$workdir/.SRCINFO"
 
+info "Resolving the VCS version with makepkg --nobuild"
+if ! (cd "$workpkg" && SRCDEST="$workdir/srcdest" makepkg --nobuild --nodeps --noconfirm) \
+  >"$workdir/nobuild.log" 2>&1; then
+  cat "$workdir/nobuild.log" >&2
+  die "makepkg --nobuild failed (is the source URL reachable?)"
+fi
+
 info "Generating .SRCINFO with makepkg --printsrcinfo"
-if ! (cd "$PKGDIR" && SRCDEST="$workdir/srcdest" makepkg --printsrcinfo) >"$srcinfo" 2>"$workdir/makepkg.log"; then
+if ! (cd "$workpkg" && SRCDEST="$workdir/srcdest" makepkg --printsrcinfo) \
+  >"$srcinfo" 2>"$workdir/makepkg.log"; then
   cat "$workdir/makepkg.log" >&2
-  die "makepkg --printsrcinfo failed (is the source URL reachable?)"
+  die "makepkg --printsrcinfo failed"
 fi
 
 pkgver=$(awk '$1 == "pkgver" { print $3; exit }' "$srcinfo")
@@ -141,6 +169,11 @@ if ((!SKIP_URL_CHECK)) && [[ $source_url == http* ]]; then
 fi
 
 if [[ $DRY_RUN -eq 1 ]]; then
+  if cmp -s "$workpkg/PKGBUILD" "$PKGDIR/PKGBUILD"; then
+    info "Local PKGBUILD is up to date"
+  else
+    info "would update $PKGDIR/PKGBUILD (pkgver $pkgver)"
+  fi
   if cmp -s "$srcinfo" "$PKGDIR/.SRCINFO" 2>/dev/null; then
     info "Local .SRCINFO is up to date"
   else
@@ -172,14 +205,6 @@ else
   info "Skipping SSH check: $aur_url is not an ssh:// remote"
 fi
 
-if cmp -s "$srcinfo" "$PKGDIR/.SRCINFO" 2>/dev/null; then
-  info "Local .SRCINFO is up to date"
-else
-  cp -- "$srcinfo" "$PKGDIR/.SRCINFO"
-  info "Updated $PKGDIR/.SRCINFO"
-  warn "commit the updated .SRCINFO to the project repository"
-fi
-
 clone="$workdir/$pkgname"
 clone_out=""
 if clone_out=$(git clone --quiet "$aur_url" "$clone" 2>&1); then
@@ -205,7 +230,7 @@ else
   esac
 fi
 
-install -m 644 "$PKGDIR/PKGBUILD" "$clone/PKGBUILD"
+install -m 644 "$workpkg/PKGBUILD" "$clone/PKGBUILD"
 install -m 644 "$srcinfo" "$clone/.SRCINFO"
 
 # The AUR clone lives outside this repository, so it does not inherit the
@@ -228,6 +253,7 @@ info "Commit identity: $git_name <$git_email>"
 git -C "$clone" add --all
 if git -C "$clone" diff --cached --quiet; then
   info "The AUR repository already has this version; nothing to push"
+  sync_local
   exit 0
 fi
 
@@ -242,6 +268,7 @@ fi
 git -C "$clone" commit --quiet -m "$MESSAGE"
 info "Pushing to $aur_url"
 git -C "$clone" push --quiet origin HEAD:master
+sync_local
 
 info "Published: https://aur.archlinux.org/packages/$pkgname"
 [[ -n ${proj_url:-} ]] && info "Project: $proj_url"
