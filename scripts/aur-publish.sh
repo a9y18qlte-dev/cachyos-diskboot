@@ -44,10 +44,6 @@ info() {
   printf '==> %s\n' "$*" >&2
 }
 
-warn() {
-  printf 'warning: %s\n' "$*" >&2
-}
-
 die() {
   printf 'error: %s\n' "$*" >&2
   exit 1
@@ -64,22 +60,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sync_local() {
-  local changed=0
-  if ! cmp -s "$workpkg/PKGBUILD" "$PKGDIR/PKGBUILD"; then
-    cp -- "$workpkg/PKGBUILD" "$PKGDIR/PKGBUILD"
-    info "Updated $PKGDIR/PKGBUILD (pkgver $pkgver)"
-    changed=1
-  fi
-  if ! cmp -s "$srcinfo" "$PKGDIR/.SRCINFO"; then
-    cp -- "$srcinfo" "$PKGDIR/.SRCINFO"
-    info "Updated $PKGDIR/.SRCINFO"
-    changed=1
-  fi
-  if ((changed)); then
-    warn "commit the updated packaging files to the project repository"
-  fi
-}
 
 while (($#)); do
   case $1 in
@@ -169,16 +149,6 @@ if ((!SKIP_URL_CHECK)) && [[ $source_url == http* ]]; then
 fi
 
 if [[ $DRY_RUN -eq 1 ]]; then
-  if cmp -s "$workpkg/PKGBUILD" "$PKGDIR/PKGBUILD"; then
-    info "Local PKGBUILD is up to date"
-  else
-    info "would update $PKGDIR/PKGBUILD (pkgver $pkgver)"
-  fi
-  if cmp -s "$srcinfo" "$PKGDIR/.SRCINFO" 2>/dev/null; then
-    info "Local .SRCINFO is up to date"
-  else
-    info "would update $PKGDIR/.SRCINFO"
-  fi
   if [[ $aur_url == ssh://* ]]; then
     info "would verify SSH access to $AUR_HOST"
   fi
@@ -230,7 +200,7 @@ else
   esac
 fi
 
-install -m 644 "$workpkg/PKGBUILD" "$clone/PKGBUILD"
+install -m 644 "$PKGDIR/PKGBUILD" "$clone/PKGBUILD"
 install -m 644 "$srcinfo" "$clone/.SRCINFO"
 
 # The AUR clone lives outside this repository, so it does not inherit the
@@ -253,7 +223,6 @@ info "Commit identity: $git_name <$git_email>"
 git -C "$clone" add --all
 if git -C "$clone" diff --cached --quiet; then
   info "The AUR repository already has this version; nothing to push"
-  sync_local
   exit 0
 fi
 
@@ -268,7 +237,6 @@ fi
 git -C "$clone" commit --quiet -m "$MESSAGE"
 info "Pushing to $aur_url"
 git -C "$clone" push --quiet origin HEAD:master
-sync_local
 
 info "Published: https://aur.archlinux.org/packages/$pkgname"
 [[ -n ${proj_url:-} ]] && info "Project: $proj_url"

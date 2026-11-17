@@ -76,9 +76,11 @@ The script:
 5. commits the updated `PKGBUILD` and `.SRCINFO`;
 6. pushes to `master`.
 
-If the version refresh changed `PKGBUILD` or `.SRCINFO` in the repository, the
-script updates those files too and reminds you to commit them.
-
+The script works on a temporary copy: it refreshes the VCS version with
+`makepkg --nobuild` there and regenerates `.SRCINFO`, but it does not modify
+the files in this repository. The AUR receives the existing `PKGBUILD` plus
+the regenerated `.SRCINFO`, which is the metadata the AUR uses to display the
+current version.
 The first push creates the package on the AUR. Afterwards the package appears
 at <https://aur.archlinux.org/packages/cachyos-diskboot-git>.
 
