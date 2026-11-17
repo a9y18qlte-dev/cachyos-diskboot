@@ -1,0 +1,76 @@
+#compdef cachyos-diskboot
+# zsh completion for cachyos-diskboot
+# Install to /usr/share/zsh/site-functions/_cachyos-diskboot
+
+_cachyos-diskboot() {
+  local -a commands loaders editions firmwares
+  commands=(
+    'add:Copy or download the ISO and create boot entries'
+    'remove:Remove the ISO entries and staged files'
+    'list:List installed ISO entries'
+    'detect:Show firmware, ESP, FAT partitions and loaders'
+    'download:Download the latest CachyOS ISO into the store'
+    'loader:Install a boot loader'
+    'help:Show help'
+    'version:Show the version'
+  )
+  loaders=(systemd-boot grub limine refind efistub all)
+  editions=(desktop handheld cli kde)
+  firmwares=(auto uefi bios)
+
+  _arguments -s -S \
+    '1: :->command' \
+    '2: :->argument' \
+    '*: :->options' \
+    '--iso[use an existing ISO]:ISO file:_files' \
+    '--download[download the latest CachyOS ISO]' \
+    '--edition[ISO edition]:edition:($editions)' \
+    '--mirror[mirror base URL]:URL:_urls' \
+    '--tag[entry tag]:tag:' \
+    '--force[overwrite existing ISO and entries]' \
+    '--with-ucode[use separate microcode images]' \
+    '--legacy[add a nomodeset legacy entry]' \
+    '--no-copytoram[do not pass copytoram=auto]' \
+    '--cow-size[overlay size]:size:(4G 8G 10G 16G)' \
+    '--store[FAT32 partition that holds the ISO]:mountpoint:_directories' \
+    '--esp[ESP mountpoint]:mountpoint:_directories' \
+    '--boot[boot directory]:directory:_directories' \
+    '--kernel-params[extra kernel parameters]:parameters:' \
+    '--install-loader[install the selected loader]' \
+    '--no-grub-update[do not run grub-mkconfig]' \
+    '--delete-iso[with remove: also delete the ISO]' \
+    '--firmware[firmware mode]:mode:($firmwares)' \
+    '--disk[disk for BIOS installs]:device:_files -g "/dev/*"' \
+    '--loader-id[loader and NVRAM label]:name:' \
+    '--loader[boot loader]:loader:($loaders)' \
+    '--dry-run[print commands and file contents]' \
+    '(-y --yes)'{-y,--yes}'[do not ask for confirmation]' \
+    '(-v --verbose)'{-v,--verbose}'[verbose output]' \
+    '(-q --quiet)'{-q,--quiet}'[less output]' \
+    '--config[configuration file]:file:_files' \
+    '--no-color[disable colored output]' \
+    '(-h --help)'{-h,--help}'[show help]' \
+    '(-V --version)'{-V,--version}'[show the version]'
+
+  case $state in
+    command)
+      _describe -t commands 'command' commands
+      ;;
+    argument)
+      case $words[2] in
+        add | remove)
+          _alternative \
+            'loaders:boot loader:(($loaders))' \
+            'files:ISO file:_files -g "*.iso"'
+          ;;
+        loader)
+          _describe -t loaders 'boot loader' loaders
+          ;;
+        list | detect | download | help | version)
+          ;;
+      esac
+      ;;
+  esac
+}
+
+_cachyos-diskboot "$@"

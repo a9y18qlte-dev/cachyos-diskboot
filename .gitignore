@@ -1,0 +1,18 @@
+# Run-time and build output
+build/
+dist/
+.scratch/
+
+# ISO images must never be committed
+*.iso
+*.iso.sha256
+*.iso.sha1
+*.iso.sig
+
+# Editors and OS noise
+*.swp
+*.swo
+*~
+.DS_Store
+.idea/
+.vscode/

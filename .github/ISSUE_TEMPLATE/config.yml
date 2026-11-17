@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting guide
+    url: https://github.com/steaks-base/cachyos-diskboot/blob/main/docs/TROUBLESHOOTING.md
+    about: Common errors with the ESP, the FAT32 store and each boot loader
+  - name: How it works
+    url: https://github.com/steaks-base/cachyos-diskboot/blob/main/docs/HOW-IT-WORKS.md
+    about: The archiso img_dev/img_loop mechanism and what the tool writes
+  - name: CachyOS support
+    url: https://discuss.cachyos.org/
+    about: Problems with CachyOS itself (installer, packages, hardware) belong here

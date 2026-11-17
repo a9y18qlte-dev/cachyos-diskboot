@@ -1,0 +1,68 @@
+# cachyos-diskboot configuration file.
+#
+# This file is sourced by the tool as bash, so it may contain shell syntax.
+# Command line options always override these values. Copy it to
+# /etc/cachyos-diskboot.conf and edit what you need.
+
+# --- Storage ----------------------------------------------------------------
+# Mounted FAT32 partition that holds the ISO and the staged kernels.
+# Leave empty to use the ESP (only recommended when the ESP has >4 GiB free).
+# STORE=/mnt/cachyiso
+
+# ESP mountpoint. Leave empty to auto-detect /boot, /boot/efi and /efi.
+# ESP=/boot/efi
+
+# Directory that holds the boot entries and the kernel for GRUB.
+# BOOT=/boot
+
+# --- ISO --------------------------------------------------------------------
+# Mirror used by --download/--edition.
+# MIRROR=https://mirror.cachyos.org/ISO
+
+# Default edition: desktop, handheld, cli or kde.
+# EDITION=desktop
+
+# Overlay size for the live system's writable tmpfs/cow device.
+# COW_SIZE=10G
+
+# Pass copytoram=auto to the live kernel (loads the ISO into RAM when possible).
+# COPYTORAM=1
+
+# Extract the microcode images from the ISO instead of relying on the
+# initramfs that CachyOS already ships. Only needed for unusual setups.
+# WITH_UCODE=0
+
+# Extra kernel parameters for the live system.
+# EXTRA_KERNEL_PARAMS=""
+
+# Override the parameters used by the official CachyOS menu.
+# DEFAULT_KERNEL_PARAMS="module_blacklist=pcspkr i915.modeset=1 amdgpu.modeset=1 nvme_load=yes"
+
+# Parameters for the "Legacy Hardware (GPU nomodeset)" entry.
+# LEGACY_KERNEL_PARAMS="module_blacklist=nvidia,nvidia_modeset,nvidia_uvm,nvidia_drm nomodeset nvme_load=yes"
+
+# Add the legacy entry as a second option for systems where the GPU fails.
+# LEGACY=0
+
+# --- Boot loaders -----------------------------------------------------------
+# Timeout used when a new limine.conf is created.
+# TIMEOUT=5
+
+# GRUB fragment that holds the live entries.
+# GRUB_CUSTOM_FILE=/etc/grub.d/40_cachyos_iso
+
+# NVRAM label prefix for GRUB, Limine and the EFI stub.
+# LOADER_ID=Arch
+
+# Run grub-mkconfig after changing the GRUB entries.
+# GRUB_REGENERATE=1
+
+# --- Loader installation ----------------------------------------------------
+# auto, uefi or bios.
+# FIRMWARE=auto
+
+# Disk used by BIOS installs (for example /dev/sda).
+# DISK=/dev/sda
+
+# Directory that contains the Limine EFI binaries and limine-bios.sys.
+# LIMINE_SHARE_DIR=/usr/share/limine

@@ -1,0 +1,945 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034 # globals shared with the other sourced modules
+#
+# cachyos-diskboot - boot the CachyOS live ISO from an internal disk.
+#
+# Downloads (or copies) a CachyOS ISO to a FAT32 partition, extracts the
+# kernel and initramfs, and writes entries for systemd-boot, GRUB, Limine,
+# rEFInd and the EFI stub.
+#
+set -Eeuo pipefail
+
+SELF=${BASH_SOURCE[0]}
+while [[ -L $SELF ]]; do
+  _dir=$(cd -P "$(dirname "$SELF")" >/dev/null 2>&1 && pwd)
+  SELF=$(readlink "$SELF")
+  [[ $SELF == /* ]] || SELF=$_dir/$SELF
+done
+ROOT_DIR=$(cd -P "$(dirname "$SELF")/.." >/dev/null 2>&1 && pwd)
+
+# Libraries are looked up in this order:
+#   1. $CACHYOS_DISKBOOT_LIBDIR (development and packaging overrides)
+#   2. <prefix>/lib/cachyos-diskboot (installed layout)
+#   3. <checkout>/lib (running from a git clone)
+if [[ -n ${CACHYOS_DISKBOOT_LIBDIR:-} ]]; then
+  LIB_DIR=$CACHYOS_DISKBOOT_LIBDIR
+elif [[ -d $ROOT_DIR/lib/cachyos-diskboot ]]; then
+  LIB_DIR=$ROOT_DIR/lib/cachyos-diskboot
+else
+  LIB_DIR=$ROOT_DIR/lib
+fi
+[[ -d $LIB_DIR ]] || {
+  printf 'error: cannot find the cachyos-diskboot libraries (looked in %s)\n' "$LIB_DIR" >&2
+  exit 1
+}
+
+# shellcheck source=lib/common.sh
+source "$LIB_DIR/common.sh"
+# shellcheck source=lib/detect.sh
+source "$LIB_DIR/detect.sh"
+# shellcheck source=lib/iso.sh
+source "$LIB_DIR/iso.sh"
+# shellcheck source=lib/cmdline.sh
+source "$LIB_DIR/cmdline.sh"
+# shellcheck source=lib/entries.sh
+source "$LIB_DIR/entries.sh"
+for _loader in systemd-boot grub limine refind efistub; do
+  # shellcheck source=/dev/null
+  source "$LIB_DIR/loaders/${_loader}.sh"
+done
+unset _loader _dir
+
+# Defaults and shared state. The config file and then the command line
+# override them.
+# shellcheck source=lib/state.sh
+source "$LIB_DIR/state.sh"
+
+DRY_RUN=0
+ASSUME_YES=0
+VERBOSE=0
+NO_COLOR=""
+
+usage() {
+  cat <<EOF
+$PROJECT_NAME $PROJECT_VERSION - boot the CachyOS live ISO from an internal disk
+
+Usage:
+  $PROJECT_NAME [options] <command> [boot-loader]
+
+Commands:
+  add [loader]        Copy/download the ISO and create boot entries
+                      (default loader: all detected)
+  remove [loader]     Remove the ISO entries and staged files
+  list                List installed ISO entries
+  detect              Show firmware, ESP, FAT partitions and loaders
+  download            Download the latest CachyOS ISO into --store
+  loader install NAME Install a boot loader (systemd-boot|grub|limine|refind|efistub)
+  help                Show this help
+  version             Show the version
+
+Boot loaders:
+  systemd-boot        UEFI only
+  grub                UEFI and BIOS
+  limine              UEFI and BIOS
+  refind              UEFI only
+  efistub             UEFI only (efibootmgr, no menu; opt-in)
+  all                 Every detected loader (default for add/remove)
+                      The EFI stub is never auto-detected: it has no menu,
+                      so creating NVRAM entries is always explicit.
+
+ISO options:
+  --iso PATH          Use an existing ISO instead of downloading
+  --download          Download the latest CachyOS ISO
+  --edition NAME      desktop (default), handheld, cli or kde
+  --mirror URL        Mirror base (default: $MIRROR)
+  --tag NAME          Entry tag (default: ISO file name without .iso)
+  --force             Overwrite an existing ISO/entry with the same tag
+  --with-ucode        Use separate microcode images from the ISO
+  --legacy            Add a "nomodeset" legacy entry restricting the GPU
+  --no-copytoram      Do not pass copytoram=auto
+  --cow-size SIZE     Overlay size for the live system (default: 10G)
+
+Target options:
+  --store PATH        Mounted FAT32 partition that holds the ISO
+                      (default: the ESP)
+  --esp PATH          ESP mountpoint (default: auto-detect /boot, /boot/efi, /efi)
+  --boot PATH         Boot directory (default: /boot)
+  --kernel-params STR Extra kernel parameters for the live system
+  --install-loader    Install the selected loader if it is missing
+  --no-grub-update    Do not run grub-mkconfig after changing entries
+  --delete-iso        With remove: also delete the ISO file
+  --timeout SECONDS   Menu timeout used when creating limine.conf (default: 5)
+
+General options:
+  --firmware MODE     auto, uefi or bios (loader install only)
+  --disk DEVICE       Disk for BIOS installs
+  --loader-id NAME    Boot loader / NVRAM label (default: Arch)
+      --dry-run       Print commands and file contents, change nothing
+  -y, --yes           Do not ask for confirmation
+  -v, --verbose       Verbose output
+  -q, --quiet         Less output
+      --config FILE   Config file (default: $CONFIG_FILE)
+      --no-color      Disable colored output
+  -h, --help          Show this help
+  -V, --version       Show the version
+
+Examples:
+  # Create a 4 GiB FAT32 partition, mount it, then:
+  sudo $PROJECT_NAME add --download --store /mnt/cachyiso
+
+  # Use an ISO you already downloaded, only systemd-boot:
+  sudo $PROJECT_NAME add systemd-boot --iso ~/cachyos.iso --store /mnt/cachyiso
+
+  # Add entries for every installed loader:
+  sudo $PROJECT_NAME add all --iso /mnt/cachyiso/cachyos/cachyos-desktop-linux-260809.iso
+
+  # Preview without writing:
+  sudo $PROJECT_NAME add --download --store /mnt/cachyiso --dry-run
+
+  # Remove the live entries and the ISO after installing CachyOS:
+  sudo $PROJECT_NAME remove --tag cachyos-desktop-linux-260809 --delete-iso
+
+Documentation: $PROJECT_URL
+EOF
+}
+
+all_loaders() {
+  printf '%s\n' systemd-boot grub limine refind efistub
+}
+
+loader_key() {
+  case $1 in
+    systemd-boot) printf 'systemd_boot' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+_preparse_config() {
+  local i
+  local -a args=("$@")
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    case ${args[i]} in
+      --config)
+        if [[ $((i + 1)) -lt ${#args[@]} ]]; then
+          CONFIG_FILE=${args[i + 1]}
+          CONFIG_EXPLICIT=1
+        fi
+        ;;
+      --config=*)
+        CONFIG_FILE=${args[i]#--config=}
+        CONFIG_EXPLICIT=1
+        ;;
+    esac
+  done
+}
+
+load_config() {
+  local file=$1
+  if [[ ! -f $file ]]; then
+    if ((CONFIG_EXPLICIT)); then
+      die "config file not found: $file"
+    fi
+    return 0
+  fi
+  debug "loading config: $file"
+  # shellcheck disable=SC1090
+  source "$file"
+}
+
+parse_args() {
+  while (($#)); do
+    case $1 in
+      add | remove | list | detect | download | loader | help | version)
+        COMMAND=$1
+        shift
+        ;;
+      install)
+        if [[ $COMMAND == loader ]]; then
+          shift
+        else
+          die "unknown command: install"
+        fi
+        ;;
+      systemd-boot | grub | limine | refind | efistub | all)
+        LOADER_ARG=$1
+        shift
+        ;;
+      -l | --loader)
+        LOADER_ARG=${2:?--loader requires a value}
+        shift 2
+        ;;
+      --loader=*)
+        LOADER_ARG=${1#*=}
+        shift
+        ;;
+      --iso)
+        ISO_SOURCE=${2:?--iso requires a value}
+        shift 2
+        ;;
+      --iso=*)
+        ISO_SOURCE=${1#*=}
+        shift
+        ;;
+      --download)
+        DOWNLOAD=1
+        shift
+        ;;
+      --edition)
+        EDITION=${2:?--edition requires a value}
+        shift 2
+        ;;
+      --edition=*)
+        EDITION=${1#*=}
+        shift
+        ;;
+      --mirror)
+        MIRROR=${2:?--mirror requires a value}
+        shift 2
+        ;;
+      --mirror=*)
+        MIRROR=${1#*=}
+        shift
+        ;;
+      --store)
+        STORE=${2:?--store requires a value}
+        shift 2
+        ;;
+      --store=*)
+        STORE=${1#*=}
+        shift
+        ;;
+      --esp)
+        ESP=${2:?--esp requires a value}
+        shift 2
+        ;;
+      --esp=*)
+        ESP=${1#*=}
+        shift
+        ;;
+      --boot)
+        BOOT=${2:?--boot requires a value}
+        shift 2
+        ;;
+      --boot=*)
+        BOOT=${1#*=}
+        shift
+        ;;
+      --tag)
+        TAG=${2:?--tag requires a value}
+        shift 2
+        ;;
+      --tag=*)
+        TAG=${1#*=}
+        shift
+        ;;
+      --timeout)
+        TIMEOUT=${2:?--timeout requires a value}
+        shift 2
+        ;;
+      --timeout=*)
+        TIMEOUT=${1#*=}
+        shift
+        ;;
+      --cow-size)
+        COW_SIZE=${2:?--cow-size requires a value}
+        shift 2
+        ;;
+      --cow-size=*)
+        COW_SIZE=${1#*=}
+        shift
+        ;;
+      --kernel-params)
+        EXTRA_KERNEL_PARAMS=${2:?--kernel-params requires a value}
+        shift 2
+        ;;
+      --kernel-params=*)
+        EXTRA_KERNEL_PARAMS=${1#*=}
+        shift
+        ;;
+      --with-ucode)
+        WITH_UCODE=1
+        shift
+        ;;
+      --no-with-ucode)
+        WITH_UCODE=0
+        shift
+        ;;
+      --legacy)
+        LEGACY=1
+        shift
+        ;;
+      --no-copytoram)
+        COPYTORAM=0
+        shift
+        ;;
+      --install-loader)
+        INSTALL_LOADER=1
+        shift
+        ;;
+      --no-grub-update)
+        GRUB_REGENERATE=0
+        shift
+        ;;
+      --delete-iso)
+        DELETE_ISO=1
+        shift
+        ;;
+      --force)
+        FORCE=1
+        shift
+        ;;
+      --firmware)
+        FIRMWARE=${2:?--firmware requires a value}
+        shift 2
+        ;;
+      --firmware=*)
+        FIRMWARE=${1#*=}
+        shift
+        ;;
+      --disk)
+        DISK=${2:?--disk requires a value}
+        shift 2
+        ;;
+      --disk=*)
+        DISK=${1#*=}
+        shift
+        ;;
+      --loader-id)
+        LOADER_ID=${2:?--loader-id requires a value}
+        shift 2
+        ;;
+      --loader-id=*)
+        LOADER_ID=${1#*=}
+        shift
+        ;;
+      --dry-run)
+        DRY_RUN=1
+        shift
+        ;;
+      -y | --yes)
+        ASSUME_YES=1
+        shift
+        ;;
+      -v | --verbose)
+        VERBOSE=1
+        shift
+        ;;
+      -q | --quiet)
+        VERBOSE=0
+        shift
+        ;;
+      --no-color)
+        NO_COLOR=1
+        shift
+        ;;
+      --config)
+        CONFIG_FILE=${2:?--config requires a value}
+        shift 2
+        ;;
+      --config=*)
+        CONFIG_FILE=${1#*=}
+        shift
+        ;;
+      --list)
+        COMMAND=list
+        shift
+        ;;
+      -h | --help)
+        COMMAND=help
+        shift
+        ;;
+      -V | --version)
+        COMMAND=version
+        shift
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        die "unknown option: $1 (try: $PROJECT_NAME --help)"
+        ;;
+      *)
+        die "unknown command or boot loader: $1 (try: $PROJECT_NAME --help)"
+        ;;
+    esac
+  done
+}
+
+estimate_esp_staging() {
+  local total=0 kernel member size
+  for kernel in "${ISO_KERNELS[@]}"; do
+    for member in "${ISO_KERNEL_MEMBER[$kernel]}" "${ISO_INITRAMFS[$kernel]}"; do
+      size=$(bsdtar -tvf "${ISO_INSPECT_FILE:-$ISO_FILE}" 2>/dev/null |
+        awk -v m="$member" '$NF == m {print $5; exit}')
+      [[ -n $size ]] || size=0
+      total=$((total + size))
+    done
+  done
+  if ((WITH_UCODE)); then
+    for member in "${ISO_UCODES[@]}"; do
+      size=$(bsdtar -tvf "${ISO_INSPECT_FILE:-$ISO_FILE}" 2>/dev/null |
+        awk -v m="$member" '$NF == m {print $5; exit}')
+      [[ -n $size ]] || size=0
+      total=$((total + size))
+    done
+  fi
+  printf '%s' "$total"
+}
+
+loaders_need_esp_staging() {
+  local loader
+  for loader in "${LOADERS[@]}"; do
+    case $loader in
+      systemd-boot | refind | efistub) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+select_loaders() {
+  LOADERS=()
+  EXPLICIT_LOADER=0
+
+  if [[ -z ${LOADER_ARG:-} || $LOADER_ARG == all ]]; then
+    detect_loaders
+    LOADERS=("${AVAILABLE_LOADERS[@]}")
+    if ((${#LOADERS[@]} == 0)); then
+      if ((${UEFI:-0})) && command -v bootctl >/dev/null 2>&1; then
+        LOADERS=(systemd-boot)
+      elif command -v grub-mkconfig >/dev/null 2>&1; then
+        LOADERS=(grub)
+      else
+        die "no boot loader detected; install one or use --install-loader with an explicit loader"
+      fi
+    fi
+  else
+    validate_loader_name "$LOADER_ARG"
+    LOADERS=("$LOADER_ARG")
+    EXPLICIT_LOADER=1
+  fi
+}
+
+ensure_loaders() {
+  local loader key
+  for loader in "${LOADERS[@]}"; do
+    if loader_available "$loader"; then
+      continue
+    fi
+    if ((INSTALL_LOADER && EXPLICIT_LOADER)); then
+      info "installing $loader"
+      key=$(loader_key "$loader")
+      "loader_${key}_install"
+    else
+      die "$loader is not installed; re-run with --install-loader or install it manually"
+    fi
+  done
+}
+
+# Used by `add --dry-run --download` when the ISO has not been downloaded yet.
+print_plan() {
+  local firmware="BIOS"
+  ((${UEFI:-0})) && firmware="UEFI"
+
+  info "dry-run plan (nothing will be changed):"
+  info "  Firmware   : $firmware"
+  info "  ESP        : ${ESP:-none}"
+  info "  ISO store  : $STORE (UUID $STORE_UUID)"
+  info "  ISO file   : $ISO_FILE"
+  info "  Download   : ${ISO_URL:-none}"
+  info "  Tag        : $TAG"
+  info "  Loaders    : ${LOADERS[*]}"
+  info "  Cmdline    : $CMDLINE"
+  info "  Entries    : one per kernel found in the ISO (not downloaded yet)"
+  info ""
+  info "Download it and preview the real entries with:"
+  info "  $PROJECT_NAME download --store $STORE"
+  info "  $PROJECT_NAME add --iso $ISO_FILE --store $STORE --dry-run"
+}
+
+print_summary() {
+  local firmware="BIOS"
+  ((${UEFI:-0})) && firmware="UEFI"
+
+  info "ISO          : $ISO_FILE ($(human_size "$(iso_size "${ISO_INSPECT_FILE:-$ISO_FILE}")"))"
+  if [[ -n ${ISO_INSPECT_FILE:-} && $ISO_INSPECT_FILE != "$ISO_FILE" ]]; then
+    info "ISO source   : $ISO_INSPECT_FILE (would be copied to $ISO_FILE)"
+  fi
+  info "Tag          : $TAG"
+  info "ISO layout   : basedir=$ISO_BASEDIR arch=${ISO_ARCH:-auto}"
+  info "Kernels      : ${ISO_KERNELS[*]}"
+  info "Firmware     : $firmware"
+  info "ESP          : ${ESP:-none}"
+  info "ISO store    : $STORE (UUID $STORE_UUID, $(human_size "$STORE_AVAIL") free)"
+  info "Loaders      : ${LOADERS[*]}"
+  info "Cmdline      : $CMDLINE"
+  if ((DRY_RUN)); then
+    warn "dry-run mode: no changes will be made"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+cmd_add() {
+  require_root
+  validate_timeout
+  validate_cow_size
+  validate_edition
+  require_archive_tool
+  need_cmd curl curl
+  need_cmd sha256sum coreutils
+
+  detect_firmware
+  detect_boot
+  detect_esp
+  detect_esp_layout
+  detect_store
+  detect_disk
+
+  resolve_iso
+  build_iso_cmdline
+  select_loaders
+
+  if ((ISO_PLAN_ONLY)); then
+    print_plan
+    return 0
+  fi
+
+  if ((WITH_UCODE)) && ((${#ISO_UCODES[@]} == 0)); then
+    warn "the ISO has no separate microcode images; CachyOS embeds microcode in the initramfs"
+    WITH_UCODE=0
+  fi
+
+  if loaders_need_esp_staging && [[ $ESP != "$STORE" ]]; then
+    local need
+    need=$(estimate_esp_staging)
+    if [[ ${ESP_AVAIL:-0} -gt 0 ]] && ((need + 32 * 1024 * 1024 > ESP_AVAIL)); then
+      die "not enough space on the ESP ($ESP): need about $(human_size "$need"), available $(human_size "$ESP_AVAIL")"
+    fi
+  fi
+
+  print_summary
+  confirm "Create entries for ${LOADERS[*]}?" || die "aborted by user"
+
+  ensure_loaders
+
+  local loader key
+  for loader in "${LOADERS[@]}"; do
+    key=$(loader_key "$loader")
+    info "configuring $loader"
+    "loader_${key}_add"
+  done
+
+  if ((DRY_RUN)); then
+    success "Dry-run complete: no entries were written."
+    return 0
+  fi
+
+  success "CachyOS live entries created."
+  info "Reboot and select 'CachyOS Live ISO ($TAG)' in the boot menu."
+  info "After installing CachyOS, remove the live entries with:"
+  info "  $PROJECT_NAME remove --tag $TAG --delete-iso"
+}
+
+resolve_remove_target() {
+  local iso
+
+  if [[ -n ${ISO_SOURCE:-} ]]; then
+    ISO_BASENAME=${ISO_SOURCE##*/}
+    validate_iso_name "$ISO_BASENAME"
+    if [[ -z ${TAG:-} ]]; then
+      TAG=$(sanitize_name "${ISO_BASENAME%.iso}")
+    fi
+  fi
+
+  if [[ -z ${TAG:-} ]]; then
+    local -a isos=()
+    shopt -s nullglob
+    isos=("$STORE"/cachyos/*.iso)
+    shopt -u nullglob
+    ((${#isos[@]} == 1)) ||
+      die "specify --tag, or keep exactly one ISO in $STORE/cachyos"
+    ISO_BASENAME=${isos[0]##*/}
+    TAG=$(sanitize_name "${ISO_BASENAME%.iso}")
+  fi
+
+  validate_tag
+
+  if [[ -z ${ISO_BASENAME:-} ]]; then
+    shopt -s nullglob
+    for iso in "$STORE"/cachyos/*.iso; do
+      if [[ $(sanitize_name "${iso##*/}") == "$TAG" || $(sanitize_name "${iso##*/}" | sed 's/\.iso$//') == "$TAG" ]]; then
+        ISO_BASENAME=${iso##*/}
+        break
+      fi
+    done
+    shopt -u nullglob
+  fi
+}
+
+cmd_remove() {
+  require_root
+
+  detect_firmware
+  detect_boot
+  detect_esp
+  detect_esp_layout
+  detect_store
+
+  resolve_remove_target
+
+  if [[ -z ${LOADER_ARG:-} || $LOADER_ARG == all ]]; then
+    mapfile -t LOADERS < <(all_loaders)
+  else
+    validate_loader_name "$LOADER_ARG"
+    LOADERS=("$LOADER_ARG")
+  fi
+
+  info "removing entries for tag '$TAG'"
+  local loader key
+  for loader in "${LOADERS[@]}"; do
+    key=$(loader_key "$loader")
+    debug "removing $loader entries"
+    "loader_${key}_remove"
+  done
+
+  if [[ -n ${ESP:-} ]]; then
+    run rm -rf "${ESP:?}/cachyos/$TAG"
+  fi
+  if [[ -n ${STORE:-} && $STORE != "$ESP" ]]; then
+    run rm -rf "${STORE:?}/cachyos/$TAG"
+  fi
+
+  if ((DELETE_ISO)) && [[ -n ${ISO_BASENAME:-} ]]; then
+    run rm -f "$STORE/cachyos/$ISO_BASENAME"
+    if ((!DRY_RUN)); then
+      success "removed $STORE/cachyos/$ISO_BASENAME"
+    fi
+  fi
+
+  if ((DRY_RUN)); then
+    success "Dry-run complete: no entries were removed."
+  else
+    success "CachyOS live entries removed."
+  fi
+}
+
+cmd_download() {
+  require_root
+  validate_edition
+  require_archive_tool
+  need_cmd curl curl
+
+  detect_firmware
+  detect_boot
+  detect_esp
+  detect_esp_layout
+  detect_store
+  detect_disk
+
+  DOWNLOAD=1
+  resolve_iso
+
+  if ((ISO_PLAN_ONLY)); then
+    print_plan
+    return 0
+  fi
+  if ((DRY_RUN)); then
+    success "Dry-run complete: the ISO was not downloaded."
+    return 0
+  fi
+
+  success "ISO ready at $ISO_FILE"
+  list_iso_contents
+}
+
+list_iso_contents() {
+  info "kernels  : ${ISO_KERNELS[*]}"
+  info "basedir  : $ISO_BASEDIR (arch ${ISO_ARCH:-auto})"
+  info "checksum : $(iso_sha256 "$ISO_FILE")"
+}
+
+cmd_list() {
+  detect_firmware
+  detect_boot
+  detect_esp
+  detect_esp_layout
+
+  if [[ -n ${STORE:-} ]]; then
+    STORE=$(realpath -m "$STORE")
+    if ! path_is_mountpoint "$STORE"; then
+      warn "store is not mounted: $STORE"
+      STORE=""
+    fi
+  else
+    STORE=${ESP:-}
+  fi
+
+  printf 'ISO files in %s:\n' "${STORE:-<no store>}"
+  local iso
+  local -a isos=()
+  shopt -s nullglob
+  isos=("${STORE:-/nonexistent}"/cachyos/*.iso)
+  shopt -u nullglob
+
+  if ((${#isos[@]})); then
+    for iso in "${isos[@]}"; do
+      printf '  %s (%s)\n' "${iso##*/}" "$(human_size "$(iso_size "$iso")")"
+    done
+  else
+    printf '  none\n'
+  fi
+
+  printf '\nBoot entries:\n'
+
+  local entries=0
+
+  if [[ -n ${ESP:-} ]]; then
+    local file
+    for file in "$ESP"/loader/entries/*.conf; do
+      [[ -f $file ]] || continue
+      if grep -q 'CachyOS Live ISO' "$file"; then
+        printf '  systemd-boot: %s\n' "${file##*/}"
+        entries=$((entries + 1))
+      fi
+    done
+  fi
+
+  if [[ -f ${GRUB_CUSTOM_FILE:-/etc/grub.d/40_cachyos_iso} ]] &&
+    grep -q 'BEGIN cachyos-diskboot' "$GRUB_CUSTOM_FILE"; then
+    printf '  grub: %s\n' "$GRUB_CUSTOM_FILE"
+    entries=$((entries + 1))
+  fi
+
+  local limine_conf=""
+  if [[ -n ${ESP:-} ]]; then
+    limine_conf=$(limine_conf_file)
+  fi
+  if [[ -n $limine_conf && -f $limine_conf ]] && grep -q 'BEGIN cachyos-diskboot' "$limine_conf"; then
+    printf '  limine: %s\n' "$limine_conf"
+    entries=$((entries + 1))
+  fi
+
+  if [[ -n ${ESP:-} && -f $ESP/EFI/refind/refind.conf ]] &&
+    grep -q 'BEGIN cachyos-diskboot' "$ESP/EFI/refind/refind.conf"; then
+    printf '  refind: %s\n' "$ESP/EFI/refind/refind.conf"
+    entries=$((entries + 1))
+  fi
+
+  local num label
+  while IFS=$'\t' read -r num label; do
+    [[ -n $num ]] || continue
+    printf '  efistub: %s (%s)\n' "$num" "$label"
+    entries=$((entries + 1))
+  done < <(efi_entries_with_prefix "CachyOS Live ISO")
+
+  if ((entries == 0)); then
+    printf '  none\n'
+  fi
+}
+
+cmd_detect() {
+  detect_firmware
+  detect_boot
+  detect_esp
+
+  local firmware="BIOS"
+  ((${UEFI:-0})) && firmware="UEFI"
+
+  printf 'Firmware       : %s\n' "$firmware"
+  printf 'Boot directory : %s\n' "$BOOT"
+  printf 'ESP            : %s\n' "${ESP:-not found}"
+  if [[ -n ${ESP:-} ]]; then
+    printf 'ESP source     : %s\n' "$(mount_source "$ESP")"
+    printf 'ESP UUID       : %s\n' "$(mount_uuid "$ESP")"
+    printf 'ESP free       : %s\n' "$(human_size "$(mount_avail "$ESP")")"
+  fi
+  if [[ -n ${STORE:-} ]]; then
+    printf 'Requested store: %s\n' "$STORE"
+  fi
+  printf 'Archive tool   : %s\n' "$(command -v bsdtar 2>/dev/null || echo missing)"
+  printf 'Download tool  : %s\n' "$(command -v curl 2>/dev/null || echo missing)"
+
+  printf '\nMounted FAT32 partitions:\n'
+  findmnt -rno TARGET,SOURCE,FSTYPE,SIZE,AVAIL 2>/dev/null | awk '$3 == "vfat"' | sed 's/^/  /'
+  printf '\nAll FAT32 block devices:\n'
+  list_fat_partitions
+
+  detect_loaders
+  printf '\nDetected boot loaders: %s\n' "${AVAILABLE_LOADERS[*]:-none}"
+}
+
+cmd_loader_install() {
+  require_root
+  [[ -n ${LOADER_ARG:-} ]] || die "usage: $PROJECT_NAME loader install <boot-loader>"
+  validate_loader_name "$LOADER_ARG"
+
+  detect_firmware
+  detect_boot
+  detect_esp
+  detect_esp_layout
+  detect_disk
+
+  local key
+  key=$(loader_key "$LOADER_ARG")
+  "loader_${key}_install"
+  success "$LOADER_ARG installed."
+}
+
+select_store_interactive() {
+  local target
+  printf 'Mounted FAT32 partitions:\n' >&2
+  findmnt -rno TARGET,SOURCE,FSTYPE,SIZE,AVAIL 2>/dev/null | awk '$3 == "vfat"' | sed 's/^/  /' >&2
+  printf '\n' >&2
+  read -r -p "FAT32 mountpoint to store the ISO [${ESP:-/mnt/cachyiso}]: " target || die "no input"
+  STORE=${target:-${ESP:-/mnt/cachyiso}}
+}
+
+interactive_menu() {
+  cat >&2 <<EOF
+$PROJECT_NAME $PROJECT_VERSION
+
+  1) Add the CachyOS live ISO to an internal disk
+  2) Remove live ISO entries
+  3) Detect firmware, ESP and boot loaders
+  4) List installed live ISO entries
+  5) Download the latest CachyOS ISO
+  q) Quit
+
+EOF
+  local choice
+  read -r -p "Selection [1]: " choice || die "no selection made"
+  case ${choice:-1} in
+    1)
+      COMMAND=add
+      local source
+      printf '\nISO source:\n  1) Download the latest CachyOS ISO\n  2) Use an ISO already on disk\n' >&2
+      read -r -p "Selection [1]: " source || die "no input"
+      if [[ ${source:-1} == 2 ]]; then
+        read -r -p "Path to the ISO: " ISO_SOURCE || die "no input"
+      else
+        DOWNLOAD=1
+      fi
+      select_store_interactive
+      cat >&2 <<'EOF'
+
+Boot loader:
+  1) all detected
+  2) systemd-boot
+  3) GRUB
+  4) Limine
+  5) rEFInd
+  6) EFI stub
+
+EOF
+      local loader
+      read -r -p "Selection [1]: " loader || die "no input"
+      case ${loader:-1} in
+        1) LOADER_ARG=all ;;
+        2) LOADER_ARG=systemd-boot ;;
+        3) LOADER_ARG=grub ;;
+        4) LOADER_ARG=limine ;;
+        5) LOADER_ARG=refind ;;
+        6) LOADER_ARG=efistub ;;
+        *) die "invalid selection: $loader" ;;
+      esac
+      ;;
+    2)
+      COMMAND=remove
+      select_store_interactive
+      read -r -p "Tag to remove (leave empty to pick the only ISO): " TAG || true
+      ;;
+    3) COMMAND=detect ;;
+    4) COMMAND=list ;;
+    5) COMMAND=download ;;
+    q | Q) exit 0 ;;
+    *) die "invalid selection: $choice" ;;
+  esac
+}
+
+main() {
+  _preparse_config "$@"
+  load_config "$CONFIG_FILE"
+  parse_args "$@"
+  setup_colors
+
+  : "${BOOT:=/boot}"
+  : "${TIMEOUT:=5}"
+  : "${COW_SIZE:=10G}"
+
+  case ${COMMAND:-} in
+    help)
+      usage
+      return 0
+      ;;
+    version)
+      print_version
+      return 0
+      ;;
+  esac
+
+  if [[ -z ${COMMAND:-} ]]; then
+    if [[ -t 0 && -t 1 ]]; then
+      interactive_menu
+    else
+      usage >&2
+      exit 1
+    fi
+  fi
+
+  case $COMMAND in
+    add) cmd_add ;;
+    remove) cmd_remove ;;
+    detect) cmd_detect ;;
+    download) cmd_download ;;
+    list) cmd_list ;;
+    loader) cmd_loader_install ;;
+    *)
+      die "unknown command: $COMMAND (try: $PROJECT_NAME --help)"
+      ;;
+  esac
+}
+
+main "$@"

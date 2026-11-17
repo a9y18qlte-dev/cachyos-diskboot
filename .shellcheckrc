@@ -1,0 +1,5 @@
+# ShellCheck configuration (https://github.com/koalaman/shellcheck/wiki/Directives)
+shell=bash
+
+# Follow `source=` directives so cross-file usage is understood.
+external-sources=true
