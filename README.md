@@ -114,7 +114,7 @@ reuse it once you no longer need it.
 
 ## Install from the AUR (unofficial)
 
-`cachyos-diskboot-git` is available in the AUR. It is an **unofficial**
+`cachyos-diskboot-git` is packaged for the AUR. It is an **unofficial**
 package: it is not affiliated with CachyOS.
 
 ```bash

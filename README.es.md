@@ -114,8 +114,8 @@ cuando ya no la necesites.
 
 ## Instalación desde el AUR (no oficial)
 
-`cachyos-diskboot-git` está disponible en el AUR. Es un paquete **no oficial**:
-no tiene relación con CachyOS.
+`cachyos-diskboot-git` está empaquetado para el AUR. Es un paquete **no
+oficial**: no tiene relación con CachyOS.
 
 ```bash
 paru -S cachyos-diskboot-git
