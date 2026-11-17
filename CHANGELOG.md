@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Nothing yet.
+- AUR packaging for the unofficial `cachyos-diskboot-git` package
+  (`packaging/aur/`), with `.SRCINFO` and build/publish instructions.
+- `scripts/aur-publish.sh`: regenerates `.SRCINFO`, checks the source URL and
+  SSH access, then pushes the recipe to the AUR (`--dry-run` supported).
+- `make lint` now also checks the AUR publish script.
 
 ## [0.1.0] - 2026-11-17
 

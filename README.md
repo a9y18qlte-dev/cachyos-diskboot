@@ -112,6 +112,24 @@ The ISO's boot entries and staged kernels are removed. Your new CachyOS
 installation is untouched. The FAT32 partition itself is not removed; delete or
 reuse it once you no longer need it.
 
+## Install from the AUR (unofficial)
+
+`cachyos-diskboot-git` is available in the AUR. It is an **unofficial**
+package: it is not affiliated with CachyOS.
+
+```bash
+paru -S cachyos-diskboot-git
+# or
+yay -S cachyos-diskboot-git
+```
+
+The package installs the same files as `sudo make install` (`PREFIX=/usr`) and
+builds from the latest commit, so `pkgver` changes with every commit. Boot
+loaders are optional dependencies: install only the ones you actually use.
+
+Building or publishing the package yourself:
+[packaging/aur/README.md](packaging/aur/README.md).
+
 ## How the ISO is booted
 
 The live kernel is started with the parameters archiso expects when the medium
@@ -246,6 +264,7 @@ lib/cmdline.sh              archiso loopback kernel command line
 lib/entries.sh              marked blocks, staging, efibootmgr helpers
 lib/loaders/*.sh            one backend per boot loader
 tests/run.sh                hermetic test suite
+packaging/aur/              unofficial AUR package and publish helper
 docs/                       internals, per-loader notes, troubleshooting
 completions/                bash, zsh and fish completions
 ```

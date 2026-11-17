@@ -1,0 +1,25 @@
+pkgbase = cachyos-diskboot-git
+	pkgdesc = Boot the CachyOS live ISO from an internal disk, without USB (unofficial)
+	pkgver = r1.284cc1e
+	pkgrel = 1
+	url = https://github.com/steaks-base/cachyos-diskboot
+	arch = any
+	license = MIT
+	depends = bash
+	depends = coreutils
+	depends = util-linux
+	depends = libarchive
+	depends = curl
+	depends = gawk
+	depends = sed
+	optdepends = systemd: systemd-boot backend (bootctl)
+	optdepends = grub: GRUB backend
+	optdepends = limine: Limine backend
+	optdepends = refind: rEFInd backend
+	optdepends = efibootmgr: EFI stub backend and UEFI NVRAM entries
+	provides = cachyos-diskboot
+	conflicts = cachyos-diskboot
+	source = cachyos-diskboot-git::git+https://github.com/steaks-base/cachyos-diskboot.git
+	sha256sums = SKIP
+
+pkgname = cachyos-diskboot-git

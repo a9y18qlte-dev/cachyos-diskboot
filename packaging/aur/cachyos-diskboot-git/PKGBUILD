@@ -1,0 +1,41 @@
+# Maintainer: steaks-base <luisalfonsofonseca14@hotmail.com>
+#
+# Unofficial package: this project is not affiliated with CachyOS.
+#
+pkgname=cachyos-diskboot-git
+pkgver=r1.284cc1e
+pkgrel=1
+pkgdesc='Boot the CachyOS live ISO from an internal disk, without USB (unofficial)'
+arch=('any')
+url='https://github.com/steaks-base/cachyos-diskboot'
+license=('MIT')
+depends=(
+  'bash'
+  'coreutils'
+  'util-linux'
+  'libarchive'
+  'curl'
+  'gawk'
+  'sed'
+)
+optdepends=(
+  'systemd: systemd-boot backend (bootctl)'
+  'grub: GRUB backend'
+  'limine: Limine backend'
+  'refind: rEFInd backend'
+  'efibootmgr: EFI stub backend and UEFI NVRAM entries'
+)
+provides=('cachyos-diskboot')
+conflicts=('cachyos-diskboot')
+source=("$pkgname::git+https://github.com/steaks-base/cachyos-diskboot.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$pkgname"
+  printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+package() {
+  cd "$pkgname"
+  make install DESTDIR="$pkgdir" PREFIX=/usr
+}

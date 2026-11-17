@@ -19,7 +19,8 @@ SHELL_FILES := bin/cachyos-diskboot \
 	tests/run.sh \
 	tests/integration.sh \
 	install.sh \
-	scripts/set-owner.sh
+	scripts/set-owner.sh \
+	scripts/aur-publish.sh
 
 .PHONY: all help check lint test integration install uninstall version clean
 
